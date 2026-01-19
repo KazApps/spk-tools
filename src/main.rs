@@ -1,5 +1,5 @@
 use {
-    clap::{Parser, Subcommand},
+    clap::{Parser, Subcommand, ValueEnum},
     colored::{ColoredString, Colorize},
     console::pad_str,
     rand::{SeedableRng, rngs::SmallRng, seq::SliceRandom},
@@ -12,7 +12,7 @@ use {
     stoatformat::{
         Outcome,
         shogi::core::{Color, PieceType, Square},
-        stoatpack::Stoatpack,
+        stoatpack::{ScoredMove, ScoredMove1, ScoredMove2, StoatpackBase},
     },
 };
 
@@ -27,6 +27,13 @@ use {
 struct Cli {
     #[clap(subcommand)]
     command: Command,
+}
+
+#[derive(ValueEnum, Parser, Eq, PartialEq, Clone, Copy, Default, Debug)]
+enum FormatType {
+    #[default]
+    Stoatformat,
+    Stoatformat2,
 }
 
 #[derive(Debug, Subcommand)]
@@ -48,6 +55,9 @@ impl Command {
 
 #[derive(Parser, Debug)]
 struct CommonArgs {
+    #[arg(short, long)]
+    format: FormatType,
+
     #[arg(short, long)]
     recursive: bool,
 
@@ -79,15 +89,15 @@ struct ShuffleArgs {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let command = &cli.command;
-    let args = command.common();
+    let common_args = command.common();
 
     let mut paths = Vec::new();
 
-    for path in args.paths.clone() {
+    for path in common_args.paths.clone() {
         if path.is_file() {
             paths.push(path);
         } else if path.is_dir() {
-            paths.extend(get_files(&path, args.recursive)?);
+            paths.extend(get_files(&path, common_args.recursive)?);
         } else {
             eprintln!("Invalid path: {}", path.display());
         }
@@ -115,7 +125,11 @@ fn main() -> Result<()> {
         match command {
             Command::Count(args) => {
                 let (positions, black_wins, white_wins, draws, reverses) =
-                    count(path, args.quick, args.eval_limit, &mut king_squares)?;
+                    if common_args.format == FormatType::Stoatformat {
+                        count::<ScoredMove1>(path, args.quick, args.eval_limit, &mut king_squares)?
+                    } else {
+                        count::<ScoredMove2>(path, args.quick, args.eval_limit, &mut king_squares)?
+                    };
                 total_positions += positions;
                 black_win += black_wins;
                 white_win += white_wins;
@@ -123,7 +137,12 @@ fn main() -> Result<()> {
                 reverse += reverses;
             }
             Command::Fix(_) => {
-                let (records, broken_records, trimmed_bytes) = fix(path)?;
+                let (records, broken_records, trimmed_bytes) =
+                    if common_args.format == FormatType::Stoatformat {
+                        fix::<ScoredMove1>(path)?
+                    } else {
+                        fix::<ScoredMove2>(path)?
+                    };
                 total_records += records;
                 total_broken_records += broken_records;
                 total_trimmed_bytes += trimmed_bytes;
@@ -133,7 +152,11 @@ fn main() -> Result<()> {
                 }
             }
             Command::Shuffle(args) => {
-                let (records, broken_records) = shuffle(path, args.seed)?;
+                let (records, broken_records) = if common_args.format == FormatType::Stoatformat {
+                    shuffle::<ScoredMove1>(path, args.seed)?
+                } else {
+                    shuffle::<ScoredMove2>(path, args.seed)?
+                };
                 total_records += records;
                 total_broken_records += broken_records;
             }
@@ -202,7 +225,7 @@ fn get_files(dir: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
     Ok(result)
 }
 
-fn count(
+fn count<M: ScoredMove>(
     path: PathBuf,
     quick: bool,
     eval_limit: i16,
@@ -218,7 +241,7 @@ fn count(
     let mut reverses = 0;
 
     while reader.stream_position()? < len {
-        let game = Stoatpack::deserialise(&mut reader)?;
+        let game = StoatpackBase::<M>::deserialise(&mut reader)?;
         let mut pos = game.startpos;
 
         match game.wdl {
@@ -230,7 +253,7 @@ fn count(
         total_positions += game
             .moves
             .iter()
-            .filter(|(_, score)| score.abs() <= eval_limit)
+            .filter(|m| m.score().abs() <= eval_limit)
             .count()
             + 1;
 
@@ -238,14 +261,14 @@ fn count(
             && game
                 .moves
                 .iter()
-                .filter(|(_, score)| *score <= -eval_limit)
+                .filter(|m| m.score() <= -eval_limit)
                 .count()
                 > 0)
             || game.wdl == Outcome::SenteLoss
                 && game
                     .moves
                     .iter()
-                    .filter(|(_, score)| *score >= eval_limit)
+                    .filter(|m| m.score() >= eval_limit)
                     .count()
                     > 0
         {
@@ -261,8 +284,8 @@ fn count(
             );
             king_squares[king_square.idx()] += 1;
 
-            for mv in game.moves {
-                pos = pos.apply_move(mv.0);
+            for smv in game.moves {
+                pos = pos.apply_move(smv.mv());
                 let king_square = relative_square(
                     pos.stm(),
                     pos.piece_bb(PieceType::KING.with_color(pos.stm()))
@@ -277,10 +300,10 @@ fn count(
     Ok((total_positions, black_wins, white_wins, draws, reverses))
 }
 
-fn fix(path: PathBuf) -> Result<(usize, usize, u64)> {
+fn fix<M: ScoredMove>(path: PathBuf) -> Result<(usize, usize, u64)> {
     let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
     let len = file.metadata()?.len();
-    let (buffer, broken_records) = get_buffer(&file)?;
+    let (buffer, broken_records) = get_buffer::<M>(&file)?;
     let records = buffer.len();
     let mut trimmed_bytes = 0;
 
@@ -303,9 +326,9 @@ fn fix(path: PathBuf) -> Result<(usize, usize, u64)> {
     Ok((records, broken_records, trimmed_bytes))
 }
 
-fn shuffle(path: PathBuf, seed: u64) -> Result<(usize, usize)> {
+fn shuffle<M: ScoredMove>(path: PathBuf, seed: u64) -> Result<(usize, usize)> {
     let mut file = OpenOptions::new().read(true).write(true).open(&path)?;
-    let (mut buffer, broken_records) = get_buffer(&file)?;
+    let (mut buffer, broken_records) = get_buffer::<M>(&file)?;
     let records = buffer.len();
 
     if broken_records == 0 {
@@ -322,7 +345,7 @@ fn shuffle(path: PathBuf, seed: u64) -> Result<(usize, usize)> {
     Ok((records, broken_records))
 }
 
-fn get_buffer(file: &File) -> Result<(Vec<Vec<u8>>, usize)> {
+fn get_buffer<M: ScoredMove>(file: &File) -> Result<(Vec<Vec<u8>>, usize)> {
     let mut reader = BufReader::new(file);
     let len = file.metadata()?.len();
     let mut buffer = Vec::new();
@@ -330,7 +353,7 @@ fn get_buffer(file: &File) -> Result<(Vec<Vec<u8>>, usize)> {
     let mut prev_pos = 0;
 
     while reader.stream_position()? < len {
-        match Stoatpack::deserialise(&mut reader) {
+        match StoatpackBase::<M>::deserialise(&mut reader) {
             Ok(_) => {
                 let curr_pos = reader.stream_position()?;
                 let size = (curr_pos - prev_pos) as usize;
