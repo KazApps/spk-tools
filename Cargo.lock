@@ -263,7 +263,7 @@ dependencies = [
 [[package]]
 name = "stoatformat"
 version = "0.1.0"
-source = "git+https://github.com/KazApps/stoatformat?branch=save-static-eval#2a1725514b2243d9a42cd06e4a328f6feffda8c7"
+source = "git+https://github.com/KazApps/stoatformat?branch=save-static-eval#42805699e971b300a02351a4a6f7fe4458c26766"
 dependencies = [
  "bulletformat",
 ]
