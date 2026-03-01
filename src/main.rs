@@ -259,17 +259,32 @@ fn count(
                     .lsb()
                     .unwrap(),
             );
-            king_squares[king_square.idx()] += 1;
+
+            let flipped = if king_square.file() > 4 {
+                Square::from_file_rank(8 - king_square.file(), king_square.rank())
+            } else {
+                king_square
+            };
+
+            king_squares[flipped.idx()] += 1;
 
             for mv in game.moves {
                 pos = pos.apply_move(mv.0);
+
                 let king_square = relative_square(
                     pos.stm(),
                     pos.piece_bb(PieceType::KING.with_color(pos.stm()))
                         .lsb()
                         .unwrap(),
                 );
-                king_squares[king_square.idx()] += 1;
+
+                let flipped = if king_square.file() > 4 {
+                    Square::from_file_rank(8 - king_square.file(), king_square.rank())
+                } else {
+                    king_square
+                };
+
+                king_squares[flipped.idx()] += 1;
             }
         }
     }
